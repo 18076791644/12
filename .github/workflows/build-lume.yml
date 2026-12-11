@@ -30,7 +30,7 @@ jobs:
           chcp 65001
           cd native-rebuild
           cmake --preset windows-release
-          cmake --build --preset windows-release
+          cmake --build --preset windows-release --target LumeShell
 
       - name: Upload LumeShell release artifact
         uses: actions/upload-artifact@v4
