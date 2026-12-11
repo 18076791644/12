@@ -1,0 +1,41 @@
+name: Build Custom LumeShell (Windows x64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, custom-dock ]
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Ensure Ninja is available
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install ninja -y --no-progress
+          }
+
+      - name: Configure and build Lume (Release)
+        shell: cmd
+        run: |
+          chcp 65001
+          cd native-rebuild
+          cmake --preset windows-release
+          cmake --build --preset windows-release
+
+      - name: Upload LumeShell release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumeShell-custom-x64
+          path: |
+            build-artifacts/native-rebuild/release/LumeShell.exe
+            build-artifacts/native-rebuild/release/ui/**
