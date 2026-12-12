@@ -1042,9 +1042,7 @@ struct DockSession::Impl {
             POINT anchor{(iconRect.left + iconRect.right) / 2, bounds.top - gap};
             if (prefs.edge == dock::Edge::Top) anchor.y = bounds.bottom + gap;
             std::thread([anchor] {
-                const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
                 control_center::OpenTrayOverflow(anchor);
-                if (SUCCEEDED(hr)) CoUninitialize();
             }).detach();
             return;
         }

@@ -550,16 +550,29 @@ bool OpenTrayOverflow(POINT anchor) {
         }
     }
     if(!overflow)return finish(false,invoked?"tray-open-unconfirmed":"overflow-button-unavailable");
-    RECT bounds{};
-    if(!GetWindowRect(overflow, &bounds))return finish(false,"overflow-bounds");
-    const int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
-    MONITORINFO monitor{sizeof(monitor)};
-    if(width<=0||height<=0||!GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &monitor))return finish(false,"overflow-monitor");
-    const auto& work = monitor.rcMonitor;
-    const int left = std::clamp(static_cast<int>(anchor.x) - width / 2, static_cast<int>(work.left), std::max(static_cast<int>(work.left),static_cast<int>(work.right) - width));
-    const int top = std::clamp(static_cast<int>(anchor.y) - height,static_cast<int>(work.top),std::max(static_cast<int>(work.top),static_cast<int>(work.bottom)-height));
-    if(!SetWindowPos(overflow, HWND_TOPMOST, left, top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE))return finish(false,"overflow-position");
+    const auto placeOverflow = [&](HWND target) -> bool {
+        RECT bounds{};
+        if(!GetWindowRect(target, &bounds))return false;
+        const int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+        MONITORINFO monitor{sizeof(monitor)};
+        if(width<=0||height<=0||!GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &monitor))return false;
+        const auto& work = monitor.rcMonitor;
+        const int left = std::clamp(static_cast<int>(anchor.x) - width / 2, static_cast<int>(work.left), std::max(static_cast<int>(work.left),static_cast<int>(work.right) - width));
+        const int top = std::clamp(static_cast<int>(anchor.y) - height,static_cast<int>(work.top),std::max(static_cast<int>(work.top),static_cast<int>(work.bottom)-height));
+        if(bounds.left == left && bounds.top == top)return true;
+        return SetWindowPos(target, HWND_TOPMOST, left, top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE) != FALSE;
+    };
+    if(!placeOverflow(overflow))return finish(false,"overflow-position");
     SetForegroundWindow(overflow);
+    // Win11's XAML overflow island often finishes layout/open animation 20-200ms
+    // after becoming visible and snaps back to (0,0) when the taskbar is hidden.
+    // Re-apply the anchor position briefly until it settles.
+    const auto settleUntil = GetTickCount64() + 300;
+    while (GetTickCount64() < settleUntil) {
+        Sleep(15);
+        if (!VisibleTrayWindow(overflow)) break;
+        placeOverflow(overflow);
+    }
     return finish(VisibleTrayWindow(overflow),"overflow-visible");
 }
 }  // namespace lume::platform::windows::control_center
