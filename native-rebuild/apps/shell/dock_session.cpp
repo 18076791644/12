@@ -1018,6 +1018,15 @@ struct DockSession::Impl {
         error = "launchpad"; Changed(false);
         return false;
     }
+    void ToggleManagerWindow() {
+        const HWND mgr = options.managerWindow ? options.managerWindow() : nullptr;
+        if (mgr && IsWindow(mgr) && IsWindowVisible(mgr) && !IsIconic(mgr) && GetForegroundWindow() == mgr) {
+            if (!(prefs.animation && PostMessageW(mgr, WM_SYSCOMMAND, SC_MINIMIZE, 0)))
+                ShowWindow(mgr, SW_MINIMIZE);
+            return;
+        }
+        if (openManager) openManager();
+    }
     void Activate(std::size_t index) {
         if (index >= items.size()) return;
         const auto item = items[index];
@@ -1066,7 +1075,7 @@ struct DockSession::Impl {
         case dock::Kind::Lume:
             launchpad.Hide();
             ActiveDock().RecordAppClick(index, lumePath);
-            if (openManager) openManager();
+            ToggleManagerWindow();
             return;
         case dock::Kind::Pinned: {
             launchpad.Hide();
@@ -1085,7 +1094,7 @@ struct DockSession::Impl {
             ActiveDock().RecordAppClick(index, item.path);
             // A running entry only switches windows. A stale entry or a focus
             // refusal must never start another instance.
-            if (IsLumePath(item.path)) { if (openManager) openManager(); }
+            if (IsLumePath(item.path)) { ToggleManagerWindow(); }
             else dock_sources::ActivateProgram(item.path,prefs.animation);
             SetTimer(helper, SettleTimer, 600, nullptr);
             return;
