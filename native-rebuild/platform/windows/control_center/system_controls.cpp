@@ -21,10 +21,12 @@
 #include <winrt/Windows.Networking.Connectivity.h>
 #include <winrt/Windows.Networking.NetworkOperators.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <map>
 #include <mutex>
 #include <set>
+#include <thread>
 
 namespace lume::platform::windows::control_center {
 namespace {
@@ -564,15 +566,41 @@ bool OpenTrayOverflow(POINT anchor) {
     };
     if(!placeOverflow(overflow))return finish(false,"overflow-position");
     SetForegroundWindow(overflow);
-    // Win11's XAML overflow island often finishes layout/open animation 20-200ms
-    // after becoming visible and snaps back to (0,0) when the taskbar is hidden.
-    // Re-apply the anchor position briefly until it settles.
-    const auto settleUntil = GetTickCount64() + 300;
-    while (GetTickCount64() < settleUntil) {
-        Sleep(15);
-        if (!VisibleTrayWindow(overflow)) break;
-        placeOverflow(overflow);
-    }
+    // Keep the overflow anchored above the Dock for its entire visible lifetime.
+    // On Windows 10/11 with a hidden taskbar, Explorer recalculates the overflow
+    // window size and snaps it back to (0,0) whenever a tray icon is added or
+    // removed (e.g. exiting an app from its tray context menu).
+    static std::atomic<uint64_t> watchGen{0};
+    const uint64_t myGen = ++watchGen;
+    const HWND watched = overflow;
+    std::thread([watched, anchor, myGen] {
+        const auto keepAnchored = [&]() -> bool {
+            if (!VisibleTrayWindow(watched)) return false;
+            RECT bounds{};
+            if (!GetWindowRect(watched, &bounds)) return false;
+            const int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+            MONITORINFO monitor{sizeof(monitor)};
+            if (width <= 0 || height <= 0 || !GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &monitor)) return false;
+            const auto& work = monitor.rcMonitor;
+            const int left = std::clamp(static_cast<int>(anchor.x) - width / 2, static_cast<int>(work.left), std::max(static_cast<int>(work.left), static_cast<int>(work.right) - width));
+            const int top = std::clamp(static_cast<int>(anchor.y) - height, static_cast<int>(work.top), std::max(static_cast<int>(work.top), static_cast<int>(work.bottom) - height));
+            if (bounds.left != left || bounds.top != top) {
+                SetWindowPos(watched, HWND_TOPMOST, left, top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            return true;
+        };
+        ULONGLONG hiddenSince = 0;
+        while (watchGen.load(std::memory_order_relaxed) == myGen) {
+            Sleep(20);
+            if (keepAnchored()) {
+                hiddenSince = 0;
+            } else {
+                const ULONGLONG now = GetTickCount64();
+                if (!hiddenSince) hiddenSince = now;
+                else if (now - hiddenSince >= 600) break;
+            }
+        }
+    }).detach();
     return finish(VisibleTrayWindow(overflow),"overflow-visible");
 }
 }  // namespace lume::platform::windows::control_center
