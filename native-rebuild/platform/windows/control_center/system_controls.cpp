@@ -566,38 +566,65 @@ bool OpenTrayOverflow(POINT anchor) {
     };
     if(!placeOverflow(overflow))return finish(false,"overflow-position");
     SetForegroundWindow(overflow);
-    // Keep the overflow anchored above the Dock for its entire visible lifetime.
-    // On Windows 10/11 with a hidden taskbar, Explorer recalculates the overflow
-    // window size and snaps it back to (0,0) whenever a tray icon is added or
-    // removed (e.g. exiting an app from its tray context menu).
+    // Keep the overflow anchored during its initial open animation (~400ms).
+    // Afterwards, if Explorer jumps it back (e.g. to (0,0)) or resizes it
+    // because an app exited from its tray context menu, auto-close it cleanly
+    // once no context menu is open so it neither lingers nor pops up at (0,0).
     static std::atomic<uint64_t> watchGen{0};
     const uint64_t myGen = ++watchGen;
     const HWND watched = overflow;
     std::thread([watched, anchor, myGen] {
-        const auto keepAnchored = [&]() -> bool {
-            if (!VisibleTrayWindow(watched)) return false;
-            RECT bounds{};
-            if (!GetWindowRect(watched, &bounds)) return false;
-            const int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+        const ULONGLONG startedAt = GetTickCount64();
+        int settledWidth = 0, settledHeight = 0;
+        bool pendingAutoClose = false;
+        const auto computeTarget = [&](int width, int height, int& left, int& top) -> bool {
             MONITORINFO monitor{sizeof(monitor)};
             if (width <= 0 || height <= 0 || !GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &monitor)) return false;
             const auto& work = monitor.rcMonitor;
-            const int left = std::clamp(static_cast<int>(anchor.x) - width / 2, static_cast<int>(work.left), std::max(static_cast<int>(work.left), static_cast<int>(work.right) - width));
-            const int top = std::clamp(static_cast<int>(anchor.y) - height, static_cast<int>(work.top), std::max(static_cast<int>(work.top), static_cast<int>(work.bottom) - height));
-            if (bounds.left != left || bounds.top != top) {
-                SetWindowPos(watched, HWND_TOPMOST, left, top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
-            }
+            left = std::clamp(static_cast<int>(anchor.x) - width / 2, static_cast<int>(work.left), std::max(static_cast<int>(work.left), static_cast<int>(work.right) - width));
+            top = std::clamp(static_cast<int>(anchor.y) - height, static_cast<int>(work.top), std::max(static_cast<int>(work.top), static_cast<int>(work.bottom) - height));
             return true;
+        };
+        const auto contextMenuOpen = []() -> bool {
+            const HWND menu = FindWindowW(L"#32768", nullptr);
+            return menu && IsWindowVisible(menu);
         };
         ULONGLONG hiddenSince = 0;
         while (watchGen.load(std::memory_order_relaxed) == myGen) {
             Sleep(20);
-            if (keepAnchored()) {
-                hiddenSince = 0;
-            } else {
+            if (!VisibleTrayWindow(watched)) {
                 const ULONGLONG now = GetTickCount64();
                 if (!hiddenSince) hiddenSince = now;
                 else if (now - hiddenSince >= 600) break;
+                continue;
+            }
+            hiddenSince = 0;
+            RECT bounds{};
+            if (!GetWindowRect(watched, &bounds)) continue;
+            const int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+            int left = 0, top = 0;
+            if (!computeTarget(width, height, left, top)) continue;
+
+            const ULONGLONG elapsed = GetTickCount64() - startedAt;
+            if (elapsed <= 400) {
+                settledWidth = width;
+                settledHeight = height;
+                if (bounds.left != left || bounds.top != top) {
+                    SetWindowPos(watched, HWND_TOPMOST, left, top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+                continue;
+            }
+
+            const bool jumped = std::abs(bounds.left - left) > 40 || std::abs(bounds.top - top) > 40;
+            const bool resized = settledWidth > 0 && settledHeight > 0 && (width != settledWidth || height != settledHeight);
+            if (jumped || resized) pendingAutoClose = true;
+
+            if (pendingAutoClose && !contextMenuOpen()) {
+                ShowWindow(watched, SW_HIDE);
+                break;
+            }
+            if (bounds.left != left || bounds.top != top) {
+                SetWindowPos(watched, HWND_TOPMOST, left, top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
             }
         }
     }).detach();
